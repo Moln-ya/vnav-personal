@@ -1,0 +1,19 @@
+<launch>
+  <!-- Deliverable 8: Farneback dense optical flow on a rosbag image stream -->
+  <arg name="path_to_dataset" />
+  <arg name="image_topic" default="/camera/color/image_raw" />
+  <arg name="frames_dir" default="" />
+  <arg name="window_width" default="1600" />
+  <arg name="window_height" default="900" />
+  <arg name="enter_only" default="false" />
+
+  <node name="self_flow" pkg="lab_5" type="self_flow" output="screen" required="true">
+    <param name="window_width" type="int" value="$(arg window_width)" />
+    <param name="window_height" type="int" value="$(arg window_height)" />
+    <param name="enter_only" type="bool" value="$(arg enter_only)" />
+    <param name="frames_dir" type="string" value="$(arg frames_dir)" />
+    <remap from="/images_topic" to="$(arg image_topic)"/>
+  </node>
+  <node name="rosbag" pkg="rosbag" type="play" output="screen" required="true"
+        args="--quiet --clock $(arg path_to_dataset)" />
+</launch>
