@@ -1,7 +1,5 @@
 # Lab3 - Individual and Team Materials
 
-Student: Junxi Li
-Student ID: 24020036033
 Group: 6
 
 ## Individual Work
