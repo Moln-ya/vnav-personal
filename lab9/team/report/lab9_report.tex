@@ -1,0 +1,698 @@
+% Based on ReportTemplate/template.tex. Compile with scripts/build_report.sh (XeLaTeX).
+\documentclass[12pt,a4paper,twoside]{article}
+
+\newcommand{\studentname}{Xie Boyang}
+\newcommand{\studentnumber}{24020036030}
+\newcommand{\labgroup}{Team Fullcans}
+
+\usepackage[a4paper,left=25mm,right=25mm,bottom=25mm,top=25mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{fancyhdr}
+\usepackage{graphicx}
+\usepackage{booktabs,array,tabularx}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[british]{babel}
+\usepackage[square,comma,numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink,capitalise,noabbrev]{cleveref}
+
+\graphicspath{{figures/}}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=0.2em,parsep=0.1em,topsep=0.2em}
+\setlength{\headheight}{15pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{5}
+\newcommand{\seq}{\mbox{\texttt{MH\_01\_easy}}}
+\newcommand{\SE}{\mathrm{SE}(3)}
+\newcommand{\SO}{\mathrm{SO}(3)}
+\newcommand{\Sim}{\mathrm{Sim}(3)}
+
+\title{Lab 9 Report\\[0.3em]\large Visual SLAM: matrix structure, ORB-SLAM, and a comparison of
+ORB-SLAM3, Kimera-VIO and LDSO}
+\hypersetup{pdftitle={Lab 9 Report: Visual SLAM}}
+
+\begin{document}
+\raggedbottom
+
+\setlength{\parindent}{0em}
+\setlength{\parskip}{0.5em}
+\author{\small Name: \studentname\\[0.4em]\small Student Number: \studentnumber\\[0.4em]\small Group: \labgroup\\[0.4em]\small Code: \url{https://github.com/chixin114514/2026Fall_TeamFullcans/tree/main/lab9}}
+\date{}
+\renewcommand\abstractname{Summary}
+
+\pagestyle{fancy}
+\fancyhead{}
+\fancyhead[C]{\scriptsize Lab 9: Visual SLAM: matrix structure, ORB-SLAM, and a comparison of ORB-SLAM3, Kimera-VIO and LDSO}
+\fancyfoot{}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\maketitle
+
+\begin{abstract}
+We compared three visual SLAM systems, which estimate a robot's path from camera images, on the
+full EuRoC \seq{} drone flight (182\,s, 80.6\,m).
+\begin{itemize}
+\item ORB-SLAM3 is the most accurate. After its path is rotated and shifted onto the true path,
+  its position error is 3.9\,cm (root mean square), against 17.6\,cm for Kimera-VIO. Both use two
+  cameras and a motion sensor.
+\item Before this alignment the two paths look very different because each system chooses its own
+  coordinate frame.
+\item LDSO uses only one camera. When the overall size of each path is also corrected, its error is
+  4.3\,cm, compared with 2.1\,cm for ORB-SLAM3 and 17.0\,cm for Kimera-VIO.
+\end{itemize}
+The individual part covers the sparsity of the SLAM information matrix, a better starting guess for
+pose graph optimisation, the ORB-SLAM and LSD-SLAM designs, and a form of landmark SLAM that
+contains only rotations.
+\end{abstract}
+
+\section{Lab introduction and team information}
+
+Simultaneous localisation and mapping (SLAM) estimates a robot's path and a map of its
+surroundings at the same time. The lab has five individual exercises on SLAM theory (Deliverables
+1 to 5, of which 4 and 5 are optional) and a team comparison of open-source systems on recorded
+drone data (Deliverable 6 and the optional Deliverable 7). The report is submitted by
+\labgroup.
+
+\textit{My responsibility: ground-truth alignment and error evaluation}
+(\cref{sec:setup,sec:d6b}). The core tasks are aligning each estimated trajectory with the ground
+truth, the reference trajectory recorded with the dataset, by a rigid-body transform in $\SE$
+(rotation and translation); computing the absolute trajectory error (ATE) and its root mean square
+(RMSE); and comparing the estimated trajectories with the true one.
+
+The following terms are used throughout.
+\begin{description}[style=nextline,leftmargin=1.5em]
+\item[Pose and trajectory] A pose is the position and orientation of the robot at one time. A
+  trajectory is the sequence of poses.
+\item[Landmark] A fixed 3-D point in the scene that the camera observes.
+\item[Keyframe] A selected image that the system keeps in its map.
+\item[Odometry and drift] Odometry builds the trajectory from one motion step to the next. Small
+  errors add up over time, which is called drift.
+\item[Loop closure] Recognising a place seen before and using it to remove drift.
+\item[Bundle adjustment (BA)] Joint optimisation of camera poses and landmark positions so that
+  the landmarks fit the points observed in the images.
+\item[Visual-inertial odometry (VIO)] Odometry from cameras and an inertial measurement unit
+  (IMU), a sensor that measures acceleration and turning rate.
+\end{description}
+
+%--------------------------------------------------------------------------------------------------
+\section{Individual work}
+
+\subsection{Deliverable 1: Spy game}\label{sec:d1}
+
+The information matrix is the coefficient matrix of the linear system solved at each optimisation
+step. A non-zero block links two variables that share a measurement. A spy plot shows where these
+blocks are. We name the poses $x_1,\dots,x_8$ and the landmarks $l_1,\dots,l_{12}$. Consecutive
+poses are linked, landmarks are not linked to each other, and a pose-landmark block is filled when
+the pose observed the landmark (\cref{tab:spy}).
+
+\begin{table}[H]
+\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccccc}
+\toprule
+Pose & $x_1$ & $x_2$ & $x_3$ & $x_4$ & $x_5$ & $x_6$ & $x_7$ & $x_8$ \\
+\midrule
+Landmarks & $l_1,l_2$ & $l_1,l_2,l_4$ & $l_1,l_2,l_4$ & $l_1,l_3,l_4,l_6$ &
+$l_3,l_4,l_5,l_6$ & $l_5,l_6,l_7,l_8$ & $l_6,l_8,l_9,l_{10}$ & $l_7,l_9,\dots,l_{12}$ \\
+Number & 2 & 3 & 3 & 4 & 4 & 4 & 4 & 5 \\
+\bottomrule
+\end{tabular}
+\caption{Landmarks observed by each pose, read from the handout spy plot.}\label{tab:spy}
+\end{table}
+
+\begin{enumerate}
+\item There are \textbf{8 robot poses}: 7 past poses and the current pose $x_8$.
+\item The map has \textbf{12 landmarks}.
+\item The current pose observes \textbf{5 landmarks}: $l_7, l_9, l_{10}, l_{11}, l_{12}$.
+\item \textbf{The last pose $x_8$} observes the most landmarks (5). Each other pose sees 2 to 4.
+\item The 2nd landmark $l_2$ is observed by \textbf{$x_1$, $x_2$ and $x_3$}.
+\item \emph{Marginalising} a variable removes it from the problem while keeping its information
+  about the other variables. The matrix update, called the Schur complement, links all neighbours
+  of the removed variable to each other. The neighbours of $l_2$ are $x_1$, $x_2$ and $x_3$. The
+  links $x_1x_2$ and $x_2x_3$ already exist, so the only new non-zero block (\emph{fill-in}) is
+  \textbf{$x_1x_3$} and its mirror image. Row and column $l_2$ disappear
+  (\cref{fig:spy}b).
+\item The past poses form a connected chain, so removing all of them links all of their remaining
+  neighbours to each other. These neighbours are $x_8$ and every landmark seen by a past pose,
+  $l_1,\dots,l_{10}$. The result is a \textbf{fully filled $11\times11$ block over
+  $\{x_8,l_1,\dots,l_{10}\}$}. Only $l_{11}$ and $l_{12}$, seen by $x_8$ alone, stay sparse
+  (\cref{fig:spy}c). For the same reason, filters such as extended Kalman filter SLAM, which
+  keep only the
+  current pose, end up with dense matrices.
+\item A variable can be removed without fill-in when all its neighbours are already linked.
+  This holds for \textbf{$l_{11}$ and $l_{12}$} (seen only by $x_8$), and for $l_3$, $l_5$,
+  $l_8$, $l_9$ and $l_{10}$, each seen by two consecutive poses. Removing any pose creates
+  fill-in, because it links that pose's landmarks to each other.
+\item Both images show the pose-to-pose block after all landmarks have been removed. Two poses are
+  linked when they observed a common landmark.
+  \begin{itemize}
+  \item \textbf{Left image (about 100 poses, 40\,\% of entries filled):} poses far apart in time
+    share landmarks. The robot kept seeing the same landmarks, so it was probably
+    \emph{surveying a small area}, such as one room. The matrix is so dense that solving it costs
+    close to $O(n^3)$ for $n$ poses.
+  \item \textbf{Right image (about 850 poses, 1.4\,\% filled):} the filled entries form a narrow
+    band, so a pose mostly shares landmarks with poses close in time. The robot was
+    \emph{exploring a large environment}, such as a large building. The few segments away from the
+    diagonal are revisits. Around poses 270 to 350 the robot saw the same place as around poses
+    500 to 570, and the parallel direction of that segment suggests that it passed in the same
+    direction. Shorter revisits link poses near 0 and 630, 650 and 820, and 730 and 810. The
+    thicker parts near poses 650 to 750 suggest slow motion or turning on the spot.
+  \end{itemize}
+\end{enumerate}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d1_spy_marginalization.pdf}
+\caption{Deliverable 1: (a) the handout matrix, (b) after removing landmark $l_2$ (question 6)
+and (c) after removing all past poses (question 7). Orange blocks are fill-in.}
+\label{fig:spy}
+\end{figure}
+
+\subsection{Deliverable 2: Well-begun is half done}\label{sec:d2}
+
+A pose graph has poses as nodes and measured relative motions as edges.
+
+\textbf{Proposal.} Fix the first pose to the identity, find the shortest path from it to every
+other pose (by breadth-first search if all measurements are equally accurate, otherwise by
+Dijkstra's algorithm with larger edge costs for less certain measurements), and chain the
+measurements along these paths.
+
+\textbf{Reason.} Error builds up with each chained measurement, and shortest paths use loop
+closures as shortcuts, so poses are reached through fewer or more reliable measurements than by
+chaining odometry alone.
+
+\subsection{Deliverable 3: Feature-based SLAM (ORB-SLAM)}\label{sec:d3}
+
+ORB-SLAM~\cite{murartal2015orb} is feature-based: it detects distinctive image points and matches
+them between images. Its ORB features are corner points, each described by a short binary code.
+
+\paragraph{1. Modules.}
+\begin{itemize}
+\item \textbf{Map:} stores 3-D map points and keyframes, with a graph linking keyframes that see
+  common points (the covisibility graph) and thinner versions of that graph for faster correction
+  (the spanning tree and the essential graph).
+\item \textbf{Place recognition:} summarises each keyframe by the typical image patterns it
+  contains (a ``bag of words'') to find similar past keyframes for loop detection and for recovery
+  after tracking is lost.
+\item \textbf{Map initialisation:} fits a model for flat scenes and a model for general scenes to
+  two early frames, picks the better one and builds the first 3-D points from it.
+\item \textbf{Tracking:} extracts ORB features from every frame, estimates the camera pose by
+  matching them with the nearby map, and decides when to add a keyframe.
+\item \textbf{Local mapping:} adds keyframes and map points, removes weak points and redundant
+  keyframes, and runs BA on the nearby part of the map.
+\item \textbf{Loop closing:} detects a revisit, estimates the correction in rotation, translation
+  and scale (a $\Sim$ transform), merges duplicated points and optimises the essential graph to
+  spread the correction over the map.
+\end{itemize}
+
+\paragraph{2. Wrong loop closures.}
+A loop candidate must pass three checks.
+\begin{enumerate}
+\item \textbf{Appearance:} it must look more similar to the current keyframe than the least similar
+  neighbour of that keyframe does. Keyframes already linked to the current one are excluded.
+\item \textbf{Consistency over time:} three keyframes in a row must propose candidates from the
+  same linked group.
+\item \textbf{Geometry:} RANSAC, which tries many small random sets of matches and keeps the
+  solution most matches agree with, estimates the $\Sim$ transform. After refinement with more
+  matches, the loop is accepted only if enough of them agree.
+\end{enumerate}
+If a wrong loop passes all three, later steps cannot reject it. Loop closing merges points that are
+really different, and the essential graph optimisation, which has no robust cost to reduce the
+weight of a bad edge, pulls two different places together. The whole trajectory and map are bent,
+and later tracking can fail against the damaged map. The checks are therefore strict, since
+missing a true loop is much cheaper than accepting a false one. Later systems add optimisers that
+can reject wrong loops, such as the consistency test in Kimera-RPGO.
+
+\subsection{Deliverable 4 (optional): Direct SLAM (LSD-SLAM)}\label{sec:d4}
+
+A direct method estimates motion by comparing pixel brightness between images, without extracting
+feature points. The brightness mismatch is called the photometric error.
+
+\paragraph{1. Modules of LSD-SLAM~\cite{engel2014lsd}.}
+\begin{itemize}
+\item \textbf{Tracking:} estimates the pose of each new frame relative to the current keyframe by
+  minimising the photometric error, weighted by depth uncertainty.
+\item \textbf{Depth map estimation:} improves the keyframe's semi-dense depth map (depth at pixels
+  with clear brightness changes) using many small camera motions, and passes it on to the next
+  keyframe.
+\item \textbf{Map optimisation:} links keyframes by $\Sim$ constraints from image alignment, finds
+  loops among nearby keyframes and with the place recognition method FAB-MAP, and optimises this
+  graph in the background.
+\end{itemize}
+\Cref{tab:orblsd} compares the two systems.
+
+\begin{table}[!htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.2\linewidth}
+  >{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+ & ORB-SLAM & LSD-SLAM \\
+\midrule
+\multicolumn{3}{l}{\emph{Similarities}}\\
+Camera & one camera & one camera \\
+Design & keyframes; tracking and mapping run in parallel & same \\
+Global correction & graph optimisation in $\Sim$, which corrects scale drift & same \\
+\midrule
+\multicolumn{3}{l}{\emph{Differences}}\\
+Measurement & matched ORB features, distance error in the image & pixel brightness error \\
+Map & sparse 3-D points & semi-dense depth maps \\
+Loop detection & bag of ORB words, then a feature geometry check &
+  FAB-MAP and nearby keyframes, then a direct alignment check \\
+Structure refinement & BA of poses and points & keyframe pose graph without BA \\
+\bottomrule
+\end{tabularx}
+\caption{ORB-SLAM and LSD-SLAM.}\label{tab:orblsd}
+\end{table}
+
+\paragraph{2. Robustness.}
+Feature-based methods are expected to handle lighting changes and occlusion better.
+\begin{itemize}
+\item \textbf{Lighting:} direct methods assume that a scene point keeps the same brightness. A
+  change in exposure or lighting biases the error unless it is modelled and the camera response is
+  calibrated, as in Direct Sparse Odometry (DSO)~\cite{engel2018dso}. ORB descriptors record only
+  which of two pixels is brighter, which stays the same under many brightness changes.
+\item \textbf{Occlusion:} hidden points tend to fail to match, and RANSAC or robust costs remove
+  wrong matches. In a direct method they produce large brightness errors in an optimisation that
+  needs a good starting guess.
+\end{itemize}
+Direct methods remain attractive in scenes with little texture or with motion blur, where few
+feature points can be found.
+
+\subsection{Deliverable 5 (optional): Rotation-only SLAM}\label{sec:d5}
+
+The problem, with positions $t_i$, rotations $R_i$, landmarks $p_k$, landmark edges
+$\mathcal{E}_l$ and odometry edges $\mathcal{E}_o$, is
+\begin{equation}\label{eq:slam}
+\begin{aligned}
+\min_{t_i,\,p_k\in\mathbb{R}^3,\;R_i\in\SO}\quad
+&\sum_{(i,k)\in\mathcal{E}_l}\|R_i^\top(p_k-t_i)-\bar p_{ik}\|_2^2\\
+{}+{}&\sum_{(i,j)\in\mathcal{E}_o}\Bigl(\|R_i^\top(t_j-t_i)-\bar t_{ij}\|_2^2
++\|R_j-R_i\bar R_{ij}\|_F^2\Bigr).
+\end{aligned}
+\end{equation}
+\textbf{It can be rewritten as a problem over the rotations only.}
+
+\paragraph{Step 1: move the rotations.}
+A rotation does not change the length of a vector, so the two translation terms equal
+\begin{equation}
+\|p_k-t_i-R_i\bar p_{ik}\|_2^2 \qquad\text{and}\qquad \|t_j-t_i-R_i\bar t_{ij}\|_2^2 .
+\end{equation}
+
+\paragraph{Step 2: write them in matrix form.}
+\begin{itemize}
+\item Stack all positions in
+  $x=[t_1^\top\cdots t_N^\top\;p_1^\top\cdots p_M^\top]^\top$.
+\item Let $A$ be the incidence matrix of the graph of poses and landmarks: the row of edge $(a,b)$
+  has $-1$ in column $a$ and $+1$ in column $b$. Set $\bar A=A\otimes I_3$, where $\otimes$ is the
+  Kronecker product.
+\item Each measured vector $\bar m_e$ (either $\bar p_{ik}$ or $\bar t_{ij}$) appears as
+  $R_i\bar m_e=(\bar m_e^\top\otimes I_3)\,\mathrm{vec}(R_i)$, where $\mathrm{vec}$ stacks the
+  columns of a matrix. This is linear in the rotations.
+\item With $r=[\mathrm{vec}(R_1)^\top\cdots\mathrm{vec}(R_N)^\top]^\top\in\mathbb{R}^{9N}$, one
+  constant sparse matrix $B$ stacks all these terms as $Br$.
+\end{itemize}
+Problem~\eqref{eq:slam} becomes
+\begin{equation}
+\min_{R_i\in\SO}\;\Bigl(\min_{x}\|\bar Ax-Br\|_2^2
++\sum_{(i,j)\in\mathcal{E}_o}\|R_j-R_i\bar R_{ij}\|_F^2\Bigr).
+\end{equation}
+
+\paragraph{Step 3: remove the positions.}
+For fixed rotations, the inner problem is linear least squares in $x$. Shifting all positions
+together leaves the cost unchanged, so we set $t_1=0$ and drop the matching columns of $\bar A$. For
+a connected graph the remaining columns are independent, and the solution is
+\begin{equation}
+x^\star(r)=(\bar A^\top\bar A)^{-1}\bar A^\top Br .
+\end{equation}
+Substituting it back gives the rotation-only problem
+\begin{equation}
+\boxed{\min_{R_i\in\SO}\; r^\top Qr
++\sum_{(i,j)\in\mathcal{E}_o}\|R_j-R_i\bar R_{ij}\|_F^2},\qquad
+Q=B^\top\Pi B,\quad \Pi=I-\bar A(\bar A^\top\bar A)^{-1}\bar A^\top .
+\end{equation}
+$\Pi$ is a projection that removes the part of $Br$ that positions can explain. The best positions
+and landmarks follow from $x^\star(r)$. The rotation term is also quadratic,
+$r^\top(L_R\otimes I_3)\,r$, where $L_R$ is a $3N\times3N$ matrix built from the odometry rotations
+(a connection Laplacian). The whole cost is therefore $r^\top(Q+L_R\otimes I_3)\,r$.
+
+\paragraph{Why the smaller problem is not necessarily faster.}
+The number of unknown degrees of freedom falls from $6N+3M$ to $3N$, but sparsity is lost.
+\begin{itemize}
+\item In the original problem each measurement involves only two variables. The matrix is mostly
+  zero, and sparse Cholesky factorisation, a fast way to solve such linear systems, exploits this.
+\item Removing all positions at once is a large Schur complement, as in question 7 of
+  Deliverable~1. $(\bar A^\top\bar A)^{-1}$ is dense for a connected graph, and $Q$ couples
+  measurements that lie on a common loop. A graph with many loops therefore gives a largely filled
+  $Q$.
+\item Solving a dense system costs on the order of $N^3$ operations, and building $Q$ already
+  requires factorising $\bar A^\top\bar A$. For long trajectories this can be much slower than
+  solving the larger sparse problem.
+\end{itemize}
+
+%--------------------------------------------------------------------------------------------------
+\section{Team work}\label{sec:team}
+
+\subsection{Setup and evaluation}\label{sec:setup}
+
+The EuRoC \seq{} sequence~\cite{burri2016euroc} was recorded by a small drone in a machine hall. It
+provides images from two cameras (stereo) at 20\,Hz, IMU data at 200\,Hz and the true trajectory
+(ground truth). \Cref{tab:systems} lists the systems.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{lll>{\raggedright\arraybackslash}X}
+\toprule
+System & Input & Poses saved for & Method \\
+\midrule
+ORB-SLAM3~\cite{campos2021orbslam3} & stereo + IMU & every frame &
+  feature-based SLAM with loop closing \\
+Kimera-VIO~\cite{rosinol2020kimera} & stereo + IMU & keyframes &
+  feature-based VIO, loop closure off \\
+LDSO~\cite{gao2018ldso} & left camera & keyframes &
+  direct odometry with loop closure \\
+\bottomrule
+\end{tabularx}
+\caption{The compared systems. LDSO is used in Deliverable 7.}\label{tab:systems}
+\end{table}
+
+\textbf{Docker environment.} ORB-SLAM3 and Kimera-VIO run in Docker containers (packaged software
+environments). We built the two images from the lab's Dockerfiles, \texttt{orbslam:latest} and
+\texttt{kimera:latest}, one after the other because each build takes over ten minutes.
+\begin{itemize}
+\item Both images start from Ubuntu 20.04. The ORB-SLAM3 image compiles OpenCV 4.4.0 and Pangolin
+  (the viewer library) v0.6 and applies the lab's patch to ORB-SLAM3.
+\item The Kimera-VIO image compiles GTSAM 4.2 (the optimisation library), OpenGV, DBoW2 and
+  Kimera-RPGO. The code branch named in the lab no longer exists, so we pinned Kimera-VIO to the
+  1 March 2023 commit whose EuRoC parameters match the lab's parameter folder.
+\item Our working environment is itself a container, so the containers are started through the
+  host's Docker service with the dataset and parameter folders mounted at host paths.
+\end{itemize}
+Both systems ran over the full sequence. ORB-SLAM3 used its default EuRoC settings. Kimera-VIO used
+the lab parameters and skipped the opening frames, as set by the launch script. Its file reader
+also needs a header line that the EuRoC sensor settings files lack, so we added the line to a copy
+of the dataset.
+
+\textbf{Timestamp fix.} ORB-SLAM3 saves each pose time in nanoseconds (for example
+$1403636579963555584$), but the TUM trajectory format used by evo and the ground truth use seconds
+($1.4036\times10^{9}$). With the raw file no pose lies within 10\,ms of a ground-truth time.
+The lab script \texttt{fix\_timestamps.py} divides the ORB-SLAM3 times by $10^{9}$ and writes a TUM
+file. It also converts the Kimera-VIO output, which is in EuRoC CSV format, to the TUM format, and
+we converted the ground truth to TUM with evo. After the fix, all but 40 of the 3,678 ORB-SLAM3
+poses and 5 of the 818 Kimera-VIO poses have a ground-truth time within 10\,ms, and the unmatched
+poses are left out of the comparison.
+
+We evaluated the trajectories with the tool evo~\cite{grupp2017evo}, matching each estimated pose
+to the ground truth within 10\,ms. Alignment finds the rotation and translation (an $\SE$
+transform $T$) that best moves the estimated positions $p_k^{\mathrm{est}}$ onto the true ones
+$p_k^{\mathrm{gt}}$~\cite{umeyama1991}:
+\begin{equation}
+T^\star=\arg\min_{T\in\SE}\sum_{k=1}^{K}\|T p_k^{\mathrm{est}}-p_k^{\mathrm{gt}}\|^2,\qquad
+\mathrm{ATE}_{\mathrm{RMSE}}=\sqrt{\frac1K\sum_{k=1}^{K}
+\|T^\star p_k^{\mathrm{est}}-p_k^{\mathrm{gt}}\|^2}.
+\end{equation}
+The second expression is the root mean square (RMSE) of the absolute trajectory error (ATE), the
+distance between estimated and true positions. A $\Sim$ alignment also fits one scale factor,
+which stretches or shrinks the whole path.
+
+\subsection{The systems in operation}\label{sec:run}
+
+\Cref{fig:runorb,fig:runkim} show the viewers of ORB-SLAM3 and Kimera-VIO at three stages of the
+flight. We recorded these screenshots in separate runs on a virtual display; all error values and
+trajectory plots come from the evaluation runs.
+
+\textbf{ORB-SLAM3 builds one map and keeps using it} (\cref{fig:runorb}).
+\begin{itemize}
+\item In the camera image, green squares mark the ORB features matched with the map. The bottom line
+  counts keyframes (KFs), map points (MPs) and matches.
+\item In the map view, blue shapes are keyframes, the green one is the current camera, red points are
+  the nearby map used for tracking and black points are the rest of the map.
+\item The map count stays at 1. Between the first and last stage shown, it grows from 25 keyframes
+  and 1\,629 points to 124 keyframes and 10\,002 points.
+\end{itemize}
+
+\textbf{Kimera-VIO keeps the path but only the recent points} (\cref{fig:runkim}).
+\begin{itemize}
+\item In the camera image, a green circle with a line is a feature followed from the last keyframe,
+  and the line shows how it moved. Blue circles are new features and red circles are points without
+  a track.
+\item In the 3-D view, the red line is the estimated path. The white points surround what the camera
+  has seen recently, and those of earlier areas are no longer shown.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.88\textheight,keepaspectratio]{run_orbslam.png}
+\caption{ORB-SLAM3 running on \seq{}: camera image (left) and map (right).}
+\label{fig:runorb}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.88\textheight,keepaspectratio]{run_kimera.png}
+\caption{Kimera-VIO running on \seq{}: camera image (left) and 3-D view (right).}
+\label{fig:runkim}
+\end{figure}
+
+\Cref{fig:kimstats} uses the statistics that Kimera-VIO logged during its evaluation run.
+\begin{itemize}
+\item It follows 215 to 316 features at each keyframe (median 286), so tracking never runs short.
+\item Fewer features pass the check that matches the left and right images (median 167). The count is
+  lowest in the first 45\,s (median 87), while the drone is still near its start.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d6_kimera_stats.pdf}
+\caption{Feature counts of the Kimera-VIO front end (the image-processing part).}
+\label{fig:kimstats}
+\end{figure}
+
+\subsection{Deliverable 6: trajectories without alignment}\label{sec:d6a}
+
+Without alignment the two trajectories in \cref{fig:unaligned} have similar lengths (Kimera-VIO
+79.1\,m, ORB-SLAM3 81.6\,m, ground truth 80.6\,m) and similar shapes, but they are shifted,
+rotated and tilted relative to each other.
+\begin{itemize}
+\item Kimera-VIO starts at $(4.71,-1.79,0.69)$\,m and its height $z$ stays between $-1.4$ and
+  $1.4$\,m.
+\item ORB-SLAM3 starts at the origin and its $z$ value rises to 9.6\,m. This is mostly horizontal
+  flight seen along a tilted axis.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d6_unaligned.pdf}
+\caption{Deliverable 6 without alignment: each trajectory is shown in its system's own world
+frame. The 3-D view is drawn with the plotting functions of evo.}
+\label{fig:unaligned}
+\end{figure}
+
+The cause is the choice of world frame, the fixed coordinate system in which positions are
+written.
+\begin{itemize}
+\item \textbf{Kimera-VIO} takes its starting state from the ground truth in this setup. It
+  therefore writes poses in the dataset's own frame, with $z$ pointing up.
+\item \textbf{ORB-SLAM3} saves every pose relative to the IMU pose of its first keyframe. The IMU
+  $x$ axis on this drone points roughly up, so the saved frame is tilted by about $110^\circ$ from
+  the dataset frame, with its origin at the start.
+\end{itemize}
+Cameras and an IMU cannot measure absolute position or compass heading, so each system fixes them
+by its own rule. A fair comparison needs alignment first.
+
+\subsection{Deliverable 6: trajectories aligned with ground truth}\label{sec:d6b}
+
+After $\SE$ alignment both trajectories follow the ground truth closely, and
+\textbf{ORB-SLAM3 is about 4.5 times more accurate than Kimera-VIO} (\cref{fig:aligned},
+\cref{tab:ate}). Kimera-VIO needs only a small correction ($1.8^\circ$ of tilt, $0.3^\circ$ of
+heading, 0.23\,m of shift). ORB-SLAM3 needs a large one ($110^\circ$ of tilt, $153^\circ$ of
+heading and a shift of $(4.67,-1.74,0.87)$\,m to the starting area).
+
+\begin{table}[!htbp]
+\centering\small
+\begin{tabular}{lcc}
+\toprule
+Error measure & Kimera-VIO & ORB-SLAM3 \\
+\midrule
+ATE RMSE after $\SE$ alignment [m] & 0.176 & \textbf{0.039} \\
+Median ATE [m] & 0.136 & \textbf{0.040} \\
+Largest ATE [m] & 0.396 & \textbf{0.077} \\
+Orientation error, RMSE [deg] & 2.54 & \textbf{1.25} \\
+ATE RMSE after $\Sim$ alignment [m] & 0.170 & \textbf{0.021} \\
+Fitted scale factor & 1.011 & 1.008 \\
+Final error, only first pose aligned [m] & 0.62 & \textbf{0.018} \\
+Largest error, only first pose aligned [m] & 0.62 & \textbf{0.16} \\
+\bottomrule
+\end{tabular}
+\caption{Accuracy on the full sequence.}\label{tab:ate}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d6_aligned.pdf}
+\caption{Deliverable 6 after $\SE$ alignment of each estimate to the ground truth.}
+\label{fig:aligned}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d6_error.pdf}
+\caption{Deliverable 6 position error: (a) over time and (b) as the share of poses below each
+error value, both after $\SE$ alignment; (c) against distance flown with only the first pose
+aligned. ORB-SLAM3 has one pose per frame, Kimera-VIO one per keyframe.}
+\label{fig:ate}
+\end{figure}
+
+\Cref{fig:xyz} splits the aligned error into the three axes.
+\begin{itemize}
+\item \textbf{Kimera-VIO} has its largest error along $x$ (RMSE 13\,cm, against 7\,cm along $y$ and
+  9\,cm along $z$). At the end it is 24\,cm off in $x$ and 31\,cm too low.
+\item \textbf{ORB-SLAM3} has an RMSE of at most 3\,cm on every axis.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d6_error_axes.pdf}
+\caption{Deliverable 6: signed position error on each axis after $\SE$ alignment.}
+\label{fig:xyz}
+\end{figure}
+
+\Cref{fig:ate} shows the size of the error.
+\begin{itemize}
+\item \textbf{ORB-SLAM3} stays below 8\,cm for the whole flight, with no upward trend.
+\item \textbf{Kimera-VIO} is about 0.25\,m off in the first 50\,s, comes closer to the truth in the
+  middle and reaches 0.40\,m at the end.
+\item \textbf{Most poses are far apart in accuracy:} every ORB-SLAM3 error is below 8\,cm, while
+  half of the Kimera-VIO poses are more than 13\,cm off.
+\end{itemize}
+Aligning only the first pose shows how drift builds up (\cref{fig:ate}c). The Kimera-VIO error rises over the flight,
+with some ups and downs, to 0.62\,m at the end, or 0.8\,\% of the distance flown. The ORB-SLAM3
+error peaks at 0.16\,m during the flight and returns to 1.8\,cm when the drone is back near its
+take-off point. The $\SE$ alignment spreads Kimera-VIO's drift over the whole path, which is why
+its aligned error is already large at the start.
+
+ORB-SLAM3 saves a pose for each frame and Kimera-VIO only for keyframes, so the Kimera-VIO curve
+has fewer points. Kimera-VIO processed the sequence in 46\,s, about four times faster than real
+time, while ORB-SLAM3 ran at about real time.
+
+\subsection{Deliverable 7 (optional): comparison with LDSO}\label{sec:d7}
+
+\textbf{With one camera, LDSO reaches an error of 4.3\,cm after scale correction}, about one quarter
+of the Kimera-VIO error and about twice the ORB-SLAM3 error (\cref{fig:d7}, \cref{tab:d7}).
+
+LDSO~\cite{gao2018ldso} extends DSO~\cite{engel2018dso}, a direct method that uses a sparse set of
+pixels, with place recognition and loop closure. We built the published code unchanged and ran it
+on the left camera with the calibration file supplied with LDSO. EuRoC has no brightness
+(photometric) calibration, so none was used. LDSO processed the full sequence without losing
+tracking, in about 16 minutes with its viewer open. It saves one trajectory with loop closure and
+one without. Every trajectory below uses $\Sim$ alignment.
+
+\Cref{fig:runldso} shows the viewer during a separate run made for the screenshots. The direct
+method builds a point cloud from pixels with clear brightness changes, so edges of pipes and frames
+appear in it.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.92\linewidth]{run_ldso.png}
+\caption{LDSO running on \seq{} with one camera. Grey dots are map points, the red line is the
+camera path before loop correction, yellow lines are the corrected path and the links between
+keyframes, and blue shapes are recent keyframes.}
+\label{fig:runldso}
+\end{figure}
+
+\begin{table}[!htbp]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+ & Kimera-VIO & ORB-SLAM3 & LDSO & LDSO, no loop \\
+\midrule
+Path length before alignment [m] & 79.1 & 81.6 & 52.2 & 52.3 \\
+Fitted scale factor & 1.011 & 1.008 & 1.524 & 1.534 \\
+ATE RMSE, $\Sim$ [m] & 0.170 & \textbf{0.021} & 0.043 & 0.049 \\
+Largest ATE, $\Sim$ [m] & 0.410 & \textbf{0.052} & 0.086 & 0.088 \\
+ATE RMSE, $\SE$ [m] & 0.176 & \textbf{0.039} & 1.570 & 1.590 \\
+\bottomrule
+\end{tabular}
+\caption{Deliverable 7 accuracy. The true path length is 80.6\,m.}\label{tab:d7}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d7_sim3.pdf}
+\caption{Deliverable 7 after $\Sim$ alignment: (a) top view, drawn with the plotting functions of
+evo; (b) share of poses below each error value; (c) error over time.}
+\label{fig:d7}
+\end{figure}
+
+\begin{itemize}
+\item \textbf{Scale:} one camera cannot measure the true size of the scene. The raw LDSO path is
+  52.2\,m long and must be enlarged by a factor of 1.52. Without this correction its error is
+  1.57\,m.
+\item \textbf{Shape:} after scale correction LDSO and ORB-SLAM3 are hard to tell apart in the top
+  view. Kimera-VIO is visibly offset from them near $x=4$ to 5\,m.
+\item \textbf{Loop closure:} it lowers the LDSO error from 4.9 to 4.3\,cm. It helps clearly at the
+  end (\cref{fig:loopend}), where links back to the take-off area reduce the mean error over the
+  last 20\,s from 6.3 to 2.6\,cm. The fitted scale also moves slightly, from 1.534 to 1.524.
+\item \textbf{Frame and output:} LDSO also uses its own frame, based on the first camera view, and
+  saves keyframe poses only.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{d7_loop_end.pdf}
+\caption{Deliverable 7, LDSO with and without loop closure after $\Sim$ alignment: (a) top view of
+the last 40\,s; (b) error over the whole flight.}
+\label{fig:loopend}
+\end{figure}
+
+%--------------------------------------------------------------------------------------------------
+\section{Discussion}
+
+\paragraph{Map re-use limits drift.}
+Kimera-VIO optimises only a short window of recent keyframes, about 5\,s of flight, using an incremental solver
+and summarised IMU measurements~\cite{forster2017preintegration}. Older states are marginalised, as
+in Deliverable~1, and old landmarks are not matched again. This keeps the problem small and fast,
+but errors from earlier motion remain. ORB-SLAM3 keeps its map. Its run triggered neither loop
+closure nor map merging, so we attribute its low drift to matching new frames with old map points
+when the drone returns to a known area, followed by local BA. This links new poses to old ones
+before a large error can build up.
+
+\paragraph{Scale depends on the sensors.}
+The 11\,cm distance between the stereo cameras and the accelerometer give ORB-SLAM3 and Kimera-VIO
+the true scale, with fitted factors close to 1. LDSO has one camera and no IMU, so its scale is
+arbitrary and must be fitted from the ground truth.
+
+\paragraph{Direct tracking works well on this flight.}
+The shape of the LDSO path is accurate to a few centimetres even though it uses fewer sensors than
+the other two systems. Its odometry alone already reaches 4.9\,cm, so loop closure has a limited
+amount of drift left to remove on this short sequence.
+
+\section{Conclusions}
+
+\begin{itemize}
+\item Marginalising a variable links its neighbours, so the choice of which variables to remove
+  controls how dense the SLAM problem becomes. The rotation-only form of Deliverable~5 shows the
+  same trade-off between size and sparsity.
+\item Trajectories from different systems must be aligned before they are compared.
+\item On \seq{}, ORB-SLAM3 gives the lowest error (3.9\,cm after $\SE$ alignment, against 17.6\,cm
+  for Kimera-VIO), consistent with its re-use of the map.
+\item LDSO recovers the path shape to 4.3\,cm with one camera, and its loop closure removes part of
+  the remaining drift.
+\end{itemize}
+
+\FloatBarrier
+\setlength{\bibsep}{3pt}
+\renewcommand{\bibfont}{\small}
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\end{document}

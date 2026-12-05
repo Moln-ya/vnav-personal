@@ -1,0 +1,6 @@
+file,poses,matched_to_ground_truth,unmatched,non_finite_rows,non_increasing_stamps
+results/d6/data.tum,36382,36382,0,0,0
+results/d6/kimera/kimera.txt,818,813,5,0,0
+results/d6/orbslam/orb_slam3.txt,3678,3638,40,0,0
+results/d7/ldso.txt,711,696,15,0,0
+results/d7/ldso_noloop.txt,711,696,15,0,0
