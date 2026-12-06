@@ -1,8 +1,6 @@
 Lab 3 | Deliverable 1 - Transformations in Practice (10 points)
 Individual submission (ROS 1 / Noetic)
 
-Student: Junxi Li
-Student ID: 24020036033
 Group: 6
 Course: 2026 Autumn Integrated Robotics Group Project
 Date: 16 October 2026

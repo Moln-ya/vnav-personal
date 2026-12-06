@@ -4,7 +4,7 @@ Group: 6
 
 ## Individual Work
 
-[Final Lab4 Report](lab4_junxi_LI.pdf)
+[Final Lab4 Report](lab4_report.pdf)
 
 The report contains Deliverables 1, 2 and 3,
 including the individual mathematical solutions.

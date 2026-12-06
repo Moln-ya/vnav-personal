@@ -4,7 +4,7 @@ Group: 6
 
 ## Individual Work
 
-- [Final Lab3 Report](Lab3_JunxiLi.pdf)
+- [Final Lab3 Report](lab3_report.pdf)
 - [Deliverable 1](deliverable_1.txt)
 - [Deliverable 2](deliverable_2.pdf)
 - [Deliverable 2 LaTeX](deliverable_2.tex)
